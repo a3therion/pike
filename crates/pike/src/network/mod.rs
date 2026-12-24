@@ -4,7 +4,7 @@
 //! Linux hub and site gateways. IPv4 only, one hub per network, UDP transport.
 mod api;
 mod gateway;
-mod keys;
+pub mod keys;
 mod model;
 mod render;
 

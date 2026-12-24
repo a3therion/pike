@@ -38,6 +38,24 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo build -p pike-server -p pike
       - run: python3 scripts/local_tunnel_smoke.py
+      - run: go install github.com/letsencrypt/pebble/v2/cmd/pebble@v2.10.3 github.com/letsencrypt/pebble/v2/cmd/pebble-challtestsrv@v2.10.3
+      - run: python3 scripts/private_e2e.py --pebble-dir "$(go env GOPATH)/bin"
+
+  sdk:
+    name: TypeScript SDK
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: sdk/typescript
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bun run test
 
   clippy:
     name: Clippy

@@ -51,6 +51,34 @@ For TCP tunnels, `pike tcp 5432` allocates a relay port. Use `--remote-port 1543
 
 WebSocket fallback is enabled by `relay.ws_fallback`. After `relay.connect_timeout_ms` (default 5000) without a QUIC connection, the CLI connects to `wss://<relay host>/ws/tunnel`. Set `relay.ws_url` for a different HTTPS endpoint; plain `ws://` is accepted only for loopback development. The reverse proxy must forward WebSocket upgrades on `/ws/tunnel` to the relay HTTP listener. This transport requires compatible client and relay releases. Forwarding an application's WebSocket through a tunnel is supported on both transports.
 
+## Private tunnels
+
+```bash
+pike http 3000 --private --subdomain my-app
+```
+
+TLS ends in the `pike` process on your machine instead of on the relay, so the relay forwards encrypted bytes it holds no key for. Visitors need nothing special: Pike gets an ordinary browser-trusted certificate through the tunnel, keeps the key in `~/.pike/private`, and renews it while the tunnel runs. The first start takes a few seconds longer, and starting it accepts the certificate authority's subscriber agreement.
+
+Because the relay cannot read the traffic, the inspector, request logs, replay and visitor sign-in are unavailable, and your app receives no `X-Forwarded-*` headers. The hostname is public: it appears in certificate transparency logs. Read [what private mode does and does not protect](deploy/PRIVATE-TUNNELS.md) before relying on it; that page also covers relay setup.
+
+## Background tunnels
+
+```bash
+pike up http 3000 --subdomain my-app   # start now and at every login
+pike services                          # list them
+pike down my-app                       # stop and remove
+```
+
+`pike up` accepts any `http`, `tcp`, `tls`, `udp` or `start` command and runs it under systemd (Linux) or launchd (macOS), which restarts it after a crash. HTTP tunnels need `--subdomain` so the URL stays the same. Use `--name` to choose the service name. On Linux, `loginctl enable-linger` keeps tunnels running while you are logged out. Windows is not supported.
+
+## Proxies and company certificates
+
+Pike honours `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY`, and trusts the system certificate store plus `SSL_CERT_FILE`. QUIC cannot cross an HTTP proxy, so behind one the tunnel uses the WebSocket fallback; keep `relay.ws_fallback` on. The relay connection supports `http://` proxies, with or without a password. `pike up` saves these variables with the service.
+
+## Scripts and SDK
+
+`pike --json http 3000` prints one JSON event per line on stdout (`ready` with the URL, `reconnecting`, `error`) and everything else on stderr. The [TypeScript SDK](sdk/typescript/README.md) wraps this for Node.js and Bun.
+
 ## HTTP upload size and streaming
 
 HTTP request bodies default to **200 MB (200,000,000 bytes)**. This is the complete request body, so multipart boundaries and form fields count toward the limit. Configure `max_request_body_bytes = 200000000` at the top level of the relay's TOML file. Exactly that many bytes are accepted; one byte more returns HTTP 413, including requests without Content-Length.
@@ -175,7 +203,7 @@ The public hostname must resolve to this relay, and the TCP listener must be rea
 
 Certificates are configured only by the relay operator. A hostname with a configured certificate is reserved to `owner_user_id` in both modes. For a self-hosted local API key, the owner ID is `local-` followed by that key's SHA-256 hexadecimal digest; keep the key private. Keys must be readable by the relay service. New handshakes load the configured files and verify the key matches the chain. Replace a renewed certificate atomically; when changing keys, use a safely switched directory/symlink pair. A transient mismatch rejects new handshakes. Existing connections retain their negotiated TLS session.
 
-The listener caps accepted connections at 256 (including handshakes and active streams), limits ClientHello input to 64 KiB, and closes incomplete handshakes after five seconds. Each route has a four-connection queue; the common TCP/TLS bridge permits 128 active connections per connector. Stream bytes update live directional counters and are committed to the durable usage journal before forwarding each bounded chunk. A TCP/TLS connection counts once; chunks do not inflate the request count. The 200 MB HTTP request limit does not impose a total byte limit on raw TCP/TLS connections.
+The listener caps accepted connections at 4096 (including handshakes and active streams), limits ClientHello input to 64 KiB, and closes incomplete handshakes after five seconds. Each route has a four-connection queue; the common TCP/TLS bridge permits 128 active connections per connector. Stream bytes update live directional counters and are committed to the durable usage journal before forwarding each bounded chunk. A TCP/TLS connection counts once; chunks do not inflate the request count. The 200 MB HTTP request limit does not impose a total byte limit on raw TCP/TLS connections.
 
 Saved TLS profiles and the dashboard store `local_host`, `local_port` and `tls_mode`; certificate keys never enter the profile. `pike start <name>` registers the saved mode and publishes the actual SNI endpoint. Disabling or editing the profile invalidates the connector lease as with the other managed modes. Run `python3 scripts/tls_e2e.py --transport both` for independent OpenSSL/Python TLS validation against real CLI/relay/origin processes.
 

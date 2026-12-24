@@ -20,6 +20,10 @@ api_url = "https://api.example.com"
 tls_server_name = "relay.example.com"
 insecure_skip_tls_verify = false
 
+# [private]
+# Certificate authority for `pike http --private`; Let's Encrypt by default.
+# acme_directory = "https://acme-staging-v02.api.letsencrypt.org/directory"
+
 [tunnel]
 # Deprecated for HTTP tunnel URL selection.
 # `pike http` now gets a unique URL by default unless you pass `--subdomain`.

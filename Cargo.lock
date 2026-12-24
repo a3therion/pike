@@ -2870,11 +2870,13 @@ dependencies = [
  "hyper",
  "hyper-util",
  "indicatif",
+ "instant-acme",
  "libc",
  "notify",
  "pike-core",
  "prost",
  "rand 0.8.5",
+ "rcgen",
  "reqwest",
  "rpassword",
  "rustls 0.23.43",
@@ -2896,6 +2898,7 @@ dependencies = [
  "uuid",
  "webpki-roots 1.0.6",
  "wiremock",
+ "x509-parser",
 ]
 
 [[package]]
@@ -3569,6 +3572,7 @@ dependencies = [
  "pin-project-lite",
  "quinn",
  "rustls 0.23.43",
+ "rustls-native-certs 0.8.4",
  "rustls-pki-types",
  "serde",
  "serde_json",
@@ -4653,6 +4657,7 @@ dependencies = [
  "futures-util",
  "log",
  "rustls 0.23.43",
+ "rustls-native-certs 0.8.4",
  "rustls-pki-types",
  "tokio",
  "tokio-rustls",

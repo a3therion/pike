@@ -426,6 +426,9 @@ impl ServerConfig {
             "max_request_body_bytes must be positive"
         );
         let domain = parsed.domain.unwrap_or_else(|| "pike.life".to_string());
+        if let Some(tls) = &parsed.public_tls {
+            tls.validate(&domain)?;
+        }
         anyhow::ensure!(
             parsed.custom_domains.is_empty()
                 || dev_mode
@@ -731,6 +734,32 @@ enable_early_data = false
         );
 
         let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn public_tls_rejects_spoofable_headers_and_foreign_zones() {
+        let check = |text: &str| {
+            toml::from_str::<super::PublicTlsConfig>(text)
+                .unwrap()
+                .validate("pike.example")
+        };
+        let loopback = "bind_addr = \"127.0.0.1:8444\"\n";
+        assert!(check(&format!(
+            "{loopback}proxy_protocol = true\npassthrough_domain = \"private.pike.example\""
+        ))
+        .is_ok());
+        assert!(check("bind_addr = \"0.0.0.0:443\"\nproxy_protocol = true").is_err());
+        for zone in [
+            "pike.example",
+            "private.other.example",
+            "a.b.pike.example",
+            "Private.pike.example",
+        ] {
+            assert!(
+                check(&format!("{loopback}passthrough_domain = \"{zone}\"")).is_err(),
+                "{zone}"
+            );
+        }
     }
 
     #[test]
@@ -1096,8 +1125,36 @@ redis_url = "redis://127.0.0.1:6379/0"
 #[derive(Debug, Clone, Deserialize)]
 pub struct PublicTlsConfig {
     pub bind_addr: SocketAddr,
+    /// Zone for passthrough endpoints, for example `private.pike.example`. Give it
+    /// no relay certificate: a wildcard for the relay's own domain does not cover
+    /// names one label deeper, so the relay holds no key valid for them.
+    pub passthrough_domain: Option<String>,
+    /// Port visitors reach when a TCP frontend forwards to `bind_addr`.
+    pub public_port: Option<u16>,
+    /// The frontend starts every connection with a PROXY protocol v1 header.
+    #[serde(default)]
+    pub proxy_protocol: bool,
     #[serde(default)]
     pub certificates: Vec<PublicCertificate>,
+}
+
+impl PublicTlsConfig {
+    fn validate(&self, domain: &str) -> Result<()> {
+        // Anyone who can reach a PROXY-protocol listener can claim any address.
+        anyhow::ensure!(
+            !self.proxy_protocol || self.bind_addr.ip().is_loopback(),
+            "public_tls.proxy_protocol requires a loopback bind_addr"
+        );
+        if let Some(zone) = &self.passthrough_domain {
+            let label = zone.strip_suffix(&format!(".{domain}"));
+            anyhow::ensure!(
+                label.is_some_and(|label| pike_core::types::SubdomainSpec::new(label).is_ok())
+                    && *zone == zone.to_ascii_lowercase(),
+                "public_tls.passthrough_domain must be one lowercase label under domain"
+            );
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
