@@ -62,7 +62,7 @@ def registered(process, path):
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline:
         assert process.poll() is None, path.read_text()
-        match = re.search(r'udp://(\d+)', path.read_text())
+        match = re.search(r'udp://(?:[^\s:]+:)?(\d+)', path.read_text())
         if match:
             return int(match[1])
         time.sleep(0.05)

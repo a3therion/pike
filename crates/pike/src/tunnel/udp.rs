@@ -23,11 +23,20 @@ struct Route {
 pub struct UdpTunnel {
     config: TunnelConfig,
     connection: PikeConnection,
+    public_url: Option<String>,
 }
 
 impl UdpTunnel {
     pub fn new(config: TunnelConfig, connection: PikeConnection) -> Self {
-        Self { config, connection }
+        Self {
+            config,
+            connection,
+            public_url: None,
+        }
+    }
+
+    pub fn public_url(&self) -> Option<&str> {
+        self.public_url.as_deref()
     }
 
     pub async fn shutdown(&mut self) -> Result<()> {
@@ -55,6 +64,7 @@ impl UdpTunnel {
                 "relay allocated a different UDP port than requested"
             );
         }
+        self.public_url = Some(registration.public_url);
         Ok(port)
     }
 

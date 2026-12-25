@@ -499,7 +499,8 @@ fn print_tunnel_box_port(
         box_sep();
         let (sc, sl) = status_row("Active");
         box_row_colored(&sc, sl);
-        box_row("Tunnel", &format!("{endpoint} -> 127.0.0.1:{port}"));
+        box_row("Tunnel", &endpoint);
+        box_row("Local", &format!("127.0.0.1:{port}"));
         box_row("Relay", relay_addr);
         box_sep();
         box_text("  Ctrl+C to stop");
@@ -977,7 +978,7 @@ async fn run_port_command(
                 } else {
                     protocol
                 },
-                endpoint.as_deref().filter(|_| protocol == "tls"),
+                endpoint.as_deref().filter(|_| private.is_none()),
             );
             initial_displayed = true;
         } else {

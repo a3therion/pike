@@ -18,7 +18,7 @@ impl PortTunnel {
     pub fn public_url(&self) -> Option<&str> {
         match self {
             Self::Tcp(t) => t.public_url(),
-            Self::Udp(_) => None,
+            Self::Udp(t) => t.public_url(),
         }
     }
     pub async fn shutdown(&mut self) -> anyhow::Result<()> {
