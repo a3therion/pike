@@ -19,7 +19,7 @@ use pike_core::{
 use tokio::sync::{mpsc, oneshot, watch, Mutex};
 use tokio::time::Instant;
 use tokio_tungstenite::{
-    connect_async_with_config,
+    client_async_tls_with_config, connect_async_with_config,
     tungstenite::{protocol::WebSocketConfig, Message},
 };
 
@@ -52,10 +52,14 @@ pub async fn connect(url: &str, api_key: &str) -> Result<PikeConnection> {
     let config = WebSocketConfig::default()
         .max_message_size(Some(MAX_MESSAGE_SIZE))
         .max_frame_size(Some(MAX_MESSAGE_SIZE));
-    let (mut socket, _) = tokio::time::timeout(
-        Duration::from_secs(10),
-        connect_async_with_config(url, Some(config), false),
-    )
+    let (mut socket, _) = tokio::time::timeout(Duration::from_secs(10), async {
+        let proxies = hyper_util::client::proxy::matcher::Matcher::from_env();
+        let connected = match crate::proxy::connect(url, &proxies).await? {
+            Some(stream) => client_async_tls_with_config(url, stream, Some(config), None).await,
+            None => connect_async_with_config(url, Some(config), false).await,
+        };
+        Ok::<_, anyhow::Error>(connected?)
+    })
     .await
     .context("WebSocket connection timed out")??;
     send_message(

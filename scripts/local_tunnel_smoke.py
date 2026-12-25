@@ -407,7 +407,7 @@ class ThreadingHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
 TCP_GREETING = b"\x00pike-smoke-ready\xff\r\n"
 TCP_EOF_ACK = b"\x00upstream-observed-client-FIN\xff"
 TCP_HALF_CLOSE_COMMAND = b"pike-smoke-upstream-half-close"
-TCP_TUNNEL_DISPLAY = re.compile(r"\bTunnel:?\s+tcp://(\d+)")
+TCP_TUNNEL_DISPLAY = re.compile(r"\bTunnel:?\s+tcp://(?:[^\s:]+:)?(\d+)")
 
 
 class SmokeTCPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):

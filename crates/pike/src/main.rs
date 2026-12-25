@@ -28,13 +28,28 @@
     clippy::format_in_format_args
 )]
 
+/// With `--json`, stdout carries only JSON events, so everything meant for people
+/// goes to stderr. Shadowing the std macro covers every module below.
+macro_rules! println {
+    ($($arg:tt)*) => {
+        if crate::JSON_OUTPUT.get().is_some() {
+            std::eprintln!($($arg)*)
+        } else {
+            std::println!($($arg)*)
+        }
+    };
+}
+
 mod config;
 mod connection;
 mod diagnostics;
 mod inspector;
 mod managed;
 mod network;
+mod private;
+mod proxy;
 mod replay;
+mod service;
 mod session;
 mod tunnel;
 mod websocket;
@@ -43,7 +58,7 @@ mod ws_probe;
 use std::io::IsTerminal;
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Context, Result};
@@ -76,6 +91,34 @@ struct Cli {
 
     #[arg(long, default_value = "info")]
     log_level: String,
+
+    /// Print one JSON event per line on stdout; other output goes to stderr.
+    /// Applies to commands that run a tunnel.
+    #[arg(long, global = true)]
+    json: bool,
+}
+
+static JSON_OUTPUT: OnceLock<()> = OnceLock::new();
+
+/// Emit a machine-readable event when `--json` is on.
+fn event(event: &serde_json::Value) {
+    if JSON_OUTPUT.get().is_some() {
+        std::println!("{event}");
+    }
+}
+
+/// Ctrl-C, or the SIGTERM a service manager or container sends.
+async fn shutdown_signal() -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        let mut terminate = signal::unix::signal(signal::unix::SignalKind::terminate())?;
+        tokio::select! {
+            result = signal::ctrl_c() => result,
+            _ = terminate.recv() => Ok(()),
+        }
+    }
+    #[cfg(not(unix))]
+    signal::ctrl_c().await
 }
 
 #[derive(Subcommand, Debug)]
@@ -111,6 +154,13 @@ enum Commands {
         /// Local host to bind.
         #[arg(long, default_value = "127.0.0.1")]
         host: String,
+        /// End TLS on this machine so the relay only carries encrypted traffic.
+        /// Requires a local port; the relay cannot inspect, replay or require
+        /// visitor sign-in on such a tunnel. The hostname appears in public
+        /// certificate logs.
+        #[arg(long, requires_all = ["port", "subdomain"],
+            conflicts_with_all = ["upstream", "origin_ca", "origin_server_name", "health_path", "inspector_port"])]
+        private: bool,
         /// Inspector port to bind exactly for this tunnel run.
         #[arg(long)]
         inspector_port: Option<u16>,
@@ -153,6 +203,19 @@ enum Commands {
         #[arg(long)]
         max_reconnects: Option<u32>,
     },
+    /// Run a tunnel in the background, starting at login.
+    Up {
+        /// Service name; defaults to the subdomain, saved name or port.
+        #[arg(long)]
+        name: Option<String>,
+        /// Tunnel command, for example: http 3000 --subdomain my-app
+        #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
+        command: Vec<String>,
+    },
+    /// Stop and remove a background tunnel.
+    Down { name: String },
+    /// List background tunnels.
+    Services,
     /// Private IPv4 networks over native WireGuard (Linux hub/site gateways).
     Network {
         #[command(subcommand)]
@@ -195,6 +258,26 @@ enum Commands {
         #[arg(long, default_value_t = 5)]
         timeout_secs: u64,
     },
+}
+
+impl Commands {
+    /// Default background service name; None for commands that run no tunnel.
+    fn service_name(&self) -> Option<String> {
+        match self {
+            Commands::Start { name, .. } => Some(name.clone()),
+            Commands::Http {
+                subdomain, port, ..
+            } => Some(
+                subdomain
+                    .clone()
+                    .unwrap_or_else(|| format!("http-{}", port.unwrap_or_default())),
+            ),
+            Commands::Tcp { port, .. } => Some(format!("tcp-{port}")),
+            Commands::Udp { port, .. } => Some(format!("udp-{port}")),
+            Commands::Tls { subdomain, .. } => Some(subdomain.clone()),
+            _ => None,
+        }
+    }
 }
 
 // ─── Display Constants ──────────────────────────────────────
@@ -416,7 +499,8 @@ fn print_tunnel_box_port(
         box_sep();
         let (sc, sl) = status_row("Active");
         box_row_colored(&sc, sl);
-        box_row("Tunnel", &format!("{endpoint} -> 127.0.0.1:{port}"));
+        box_row("Tunnel", &endpoint);
+        box_row("Local", &format!("127.0.0.1:{port}"));
         box_row("Relay", relay_addr);
         box_sep();
         box_text("  Ctrl+C to stop");
@@ -511,6 +595,7 @@ async fn wait_for_retry(
     }
 
     *reconnect_attempt = next_attempt;
+    event(&serde_json::json!({"event": "reconnecting", "reason": reason, "attempt": next_attempt}));
 
     let backoff = reconnect_backoff(next_attempt - 1);
     let now = Local::now().format("%H:%M:%S");
@@ -525,7 +610,7 @@ async fn wait_for_retry(
 
     tokio::select! {
         _ = tokio::time::sleep(backoff) => Ok(true),
-        signal_result = signal::ctrl_c() => {
+        signal_result = shutdown_signal() => {
             signal_result?;
             Ok(false)
         }
@@ -760,6 +845,7 @@ async fn run_http_command(
             }
         };
 
+        event(&serde_json::json!({"event": "ready", "url": public_url}));
         if !initial_displayed {
             print_tunnel_box_http(&public_url, &origin.display(), inspector_port);
             initial_displayed = true;
@@ -787,7 +873,7 @@ async fn run_http_command(
                     return Ok(());
                 }
             }
-            signal_result = signal::ctrl_c() => {
+            signal_result = shutdown_signal() => {
                 signal_result?;
                 tunnel.shutdown().await?;
                 print_http_stop_summary(tunnel_start, request_store.as_ref());
@@ -803,6 +889,7 @@ async fn run_port_command(
     port: u16,
     remote_port: Option<u16>,
     max_reconnects: Option<u32>,
+    private: Option<Arc<private::Private>>,
 ) -> anyhow::Result<()> {
     let protocol = match tunnel_config.tunnel_type {
         TunnelType::Udp { .. } => "udp",
@@ -865,38 +952,51 @@ async fn run_port_command(
             Some(assigned_port)
         };
 
-        if protocol == "tls" {
-            println!(
-                "TLS endpoint: {} (SNI required)",
-                tunnel.public_url().unwrap_or_default()
-            );
+        // The relay's own address for this tunnel, or the browser URL it backs.
+        let mut endpoint = tunnel.public_url().map(str::to_owned);
+        let origin_port = private.as_ref().map_or(port, |private| private.port);
+        if private.is_some() {
+            endpoint = Some(private::Private::url(
+                endpoint.as_deref().unwrap_or_default(),
+            )?);
+        } else {
+            event(&serde_json::json!({"event": "ready", "url": endpoint}));
+            if protocol == "tls" {
+                println!(
+                    "TLS endpoint: {} (SNI required)",
+                    endpoint.as_deref().unwrap_or_default()
+                );
+            }
         }
         if !initial_displayed {
             print_tunnel_box_port(
-                port,
+                origin_port,
                 display_remote_port,
                 &cfg.relay.addr,
-                protocol,
-                if protocol == "tls" {
-                    tunnel.public_url()
+                if private.is_some() {
+                    "private"
                 } else {
-                    None
+                    protocol
                 },
+                endpoint.as_deref().filter(|_| private.is_none()),
             );
             initial_displayed = true;
         } else {
             let now = Local::now().format("%H:%M:%S");
-            let endpoint = tunnel
-                .public_url()
-                .map(str::to_owned)
+            let endpoint = endpoint
+                .clone()
                 .unwrap_or_else(|| format!("{protocol}://{}", display_remote_port.unwrap_or(port)));
             println!(
                 "[{}] {} ({} -> 127.0.0.1:{})",
                 now,
                 "Tunnel reconnected".green(),
                 endpoint,
-                port
+                origin_port
             );
+        }
+        // Reports readiness itself once the certificate is in place.
+        if let (Some(private), Some(url)) = (&private, &endpoint) {
+            private.activate(url);
         }
 
         reconnect_attempt = 0;
@@ -913,7 +1013,7 @@ async fn run_port_command(
                     return Ok(());
                 }
             }
-            signal_result = signal::ctrl_c() => {
+            signal_result = shutdown_signal() => {
                 signal_result?;
                 tunnel.shutdown().await?;
                 print_port_stop_summary(tunnel_start);
@@ -933,7 +1033,21 @@ async fn main() -> anyhow::Result<()> {
     }
 
     let cli = Cli::parse();
+    if cli.json {
+        anyhow::ensure!(
+            cli.command.service_name().is_some(),
+            "--json applies to http, tcp, tls, udp and start"
+        );
+        let _ = JSON_OUTPUT.set(());
+    }
     tracing_subscriber::fmt()
+        .with_writer(|| -> Box<dyn std::io::Write> {
+            if JSON_OUTPUT.get().is_some() {
+                Box::new(std::io::stderr())
+            } else {
+                Box::new(std::io::stdout())
+            }
+        })
         .with_env_filter(format!(
             "pike={},pike_core={}",
             cli.log_level, cli.log_level
@@ -958,7 +1072,7 @@ async fn main() -> anyhow::Result<()> {
             max_reconnects,
         } => {
             let cfg = config::load_or_create_config(&config_path).await?;
-            managed::run(cfg, &name, max_reconnects).await?;
+            Box::pin(managed::run(cfg, &config_path, &name, max_reconnects)).await?;
         }
         Commands::Http {
             port,
@@ -966,10 +1080,24 @@ async fn main() -> anyhow::Result<()> {
             pool,
             subdomain,
             host,
+            private,
             inspector_port,
             max_reconnects,
         } => {
             let cfg = config::load_or_create_config(&config_path).await?;
+            if private {
+                let origin = private::Origin {
+                    host,
+                    port: port.context("--private requires a local port")?,
+                    subdomain: subdomain.context("--private requires --subdomain")?,
+                    http2: matches!(
+                        origin.upstream_protocol,
+                        crate::tunnel::origin::OriginProtocol::Http2
+                    ),
+                    saved: None,
+                };
+                return Box::pin(private::run(cfg, &config_path, origin, max_reconnects)).await;
+            }
             let settings = serde_json::json!({
                 "local_host": host, "local_port": port, "origins": origin.upstream,
                 "unix_socket": origin.unix_socket, "origin_protocol": match origin.upstream_protocol {
@@ -994,7 +1122,7 @@ async fn main() -> anyhow::Result<()> {
             let cfg = config::load_or_create_config(&config_path).await?;
             warn_if_local_service_unreachable(&cfg.tunnel.bind_addr, port, "TCP upstream").await;
             let tunnel_config = cfg.as_tcp_tunnel_config(port, remote_port)?;
-            run_port_command(cfg, tunnel_config, port, remote_port, max_reconnects).await?;
+            run_port_command(cfg, tunnel_config, port, remote_port, max_reconnects, None).await?;
         }
         Commands::Tls {
             port,
@@ -1014,7 +1142,7 @@ async fn main() -> anyhow::Result<()> {
                     pike_core::types::TlsMode::Passthrough
                 },
             };
-            run_port_command(cfg, tunnel_config, port, None, max_reconnects).await?;
+            run_port_command(cfg, tunnel_config, port, None, max_reconnects, None).await?;
         }
         Commands::Udp {
             port,
@@ -1029,8 +1157,30 @@ async fn main() -> anyhow::Result<()> {
                 remote_port,
                 idle_timeout_secs: idle_timeout,
             };
-            run_port_command(cfg, config, port, remote_port, max_reconnects).await?;
+            run_port_command(cfg, config, port, remote_port, max_reconnects, None).await?;
         }
+        Commands::Up { name, command } => {
+            let parsed = Cli::try_parse_from(
+                std::iter::once("pike").chain(command.iter().map(String::as_str)),
+            )?;
+            let default = parsed
+                .command
+                .service_name()
+                .context("pike up runs http, tcp, tls, udp or start")?;
+            anyhow::ensure!(
+                !matches!(
+                    &parsed.command,
+                    Commands::Http {
+                        subdomain: None,
+                        ..
+                    }
+                ),
+                "add --subdomain so the URL stays the same after a restart"
+            );
+            service::up(&name.unwrap_or(default), &config_path, &command)?;
+        }
+        Commands::Down { name } => service::down(&name)?,
+        Commands::Services => service::list()?,
         Commands::Network { command } => {
             let cfg = config::load_or_create_config(&config_path).await?;
             network::run(&cfg, &config_path, command).await?;
@@ -1185,6 +1335,26 @@ mod tests {
                 ..
             } if host == "0.0.0.0"
         ));
+    }
+
+    #[test]
+    fn private_needs_a_stable_name_and_a_local_port() {
+        let parse = |args: &str| Cli::try_parse_from(args.split(' ')).is_ok();
+        assert!(parse("pike http 3000 --private --subdomain app"));
+        assert!(!parse("pike http 3000 --private"));
+        assert!(!parse(
+            "pike http --private --subdomain app --upstream http://127.0.0.1:1"
+        ));
+        assert!(!parse(
+            "pike http 3000 --private --subdomain app --inspector-port 4040"
+        ));
+    }
+
+    #[test]
+    fn up_passes_the_whole_tunnel_command_through() {
+        let cli =
+            Cli::try_parse_from(["pike", "up", "http", "3000", "--subdomain", "app"]).unwrap();
+        assert!(matches!(cli.command, Commands::Up { name: None, command } if command.len() == 4));
     }
 
     #[test]

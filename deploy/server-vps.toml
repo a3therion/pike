@@ -56,6 +56,13 @@ enable_dgram = true
 cert_path = "/etc/pike/tls/cert.pem"
 key_path = "/etc/pike/tls/key.pem"
 
+# Encrypted-through TLS tunnels, including `pike http --private`. See PRIVATE-TUNNELS.md.
+# [public_tls]
+# bind_addr = "127.0.0.1:8444"
+# passthrough_domain = "private.example.com"
+# public_port = 443
+# proxy_protocol = true
+
 [abuse]
 # Conservative limits for production
 tunnel_creations_per_user_per_hour = 10

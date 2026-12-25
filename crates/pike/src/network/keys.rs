@@ -70,7 +70,7 @@ pub fn member_paths(config_path: &Path, network_id: &str, member: &str) -> Resul
 }
 
 #[cfg(unix)]
-fn private_dir(path: &Path) -> Result<()> {
+pub fn private_dir(path: &Path) -> Result<()> {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     if !path.exists() {
         fs::DirBuilder::new()
@@ -84,11 +84,11 @@ fn private_dir(path: &Path) -> Result<()> {
 }
 
 #[cfg(not(unix))]
-fn private_dir(path: &Path) -> Result<()> {
+pub fn private_dir(path: &Path) -> Result<()> {
     fs::create_dir_all(path).with_context(|| format!("failed to create {}", path.display()))
 }
 
-fn create_private(path: &Path, content: &str) -> Result<()> {
+pub fn create_private(path: &Path, content: &str) -> Result<()> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]

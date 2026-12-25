@@ -78,6 +78,16 @@ pub async fn fetch(config: &Config, name: &str) -> Result<Definition> {
     Ok(definition)
 }
 
+/// Saved TLS modes. `private` is passthrough to the relay; TLS ends in this CLI.
+#[derive(Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TlsMode {
+    #[default]
+    Passthrough,
+    Terminate,
+    Private,
+}
+
 #[derive(Deserialize)]
 pub struct Settings {
     pub local_host: String,
@@ -91,7 +101,7 @@ pub struct Settings {
     pub health_path: Option<String>,
     pub health_interval: Option<u64>,
     pub health_timeout_ms: Option<u64>,
-    pub tls_mode: Option<pike_core::types::TlsMode>,
+    pub tls_mode: Option<TlsMode>,
     pub remote_port: Option<u16>,
     pub idle_timeout_secs: Option<u16>,
 }
@@ -121,7 +131,12 @@ impl Settings {
     }
 }
 
-pub async fn run(mut config: Config, name: &str, max_reconnects: Option<u32>) -> Result<()> {
+pub async fn run(
+    mut config: Config,
+    config_path: &std::path::Path,
+    name: &str,
+    max_reconnects: Option<u32>,
+) -> Result<()> {
     let definition = fetch(&config, name).await?;
     let settings: Settings = serde_json::from_value(definition.config.clone())?;
     let cloud = Some(pike_core::types::CloudTunnelConfig {
@@ -148,6 +163,24 @@ pub async fn run(mut config: Config, name: &str, max_reconnects: Option<u32>) ->
             let port = settings
                 .local_port
                 .context("saved local port is required")?;
+            if definition.tunnel_type == "tls"
+                && matches!(settings.tls_mode, Some(TlsMode::Private))
+            {
+                let origin = crate::private::Origin {
+                    host: settings.local_host,
+                    port,
+                    subdomain: definition.subdomain,
+                    http2: false,
+                    saved: Some((id, serde_json::to_string(&definition.config)?)),
+                };
+                return Box::pin(crate::private::run(
+                    config,
+                    config_path,
+                    origin,
+                    max_reconnects,
+                ))
+                .await;
+            }
             let address =
                 tokio::net::lookup_host((settings.local_host.trim_matches(['[', ']']), port))
                     .await?
@@ -161,7 +194,10 @@ pub async fn run(mut config: Config, name: &str, max_reconnects: Option<u32>) ->
                 tunnel.tunnel_type = pike_core::types::TunnelType::Tls {
                     local_port: port,
                     subdomain: definition.subdomain,
-                    mode: settings.tls_mode.unwrap_or_default(),
+                    mode: match settings.tls_mode {
+                        Some(TlsMode::Terminate) => pike_core::types::TlsMode::Terminate,
+                        _ => pike_core::types::TlsMode::Passthrough,
+                    },
                 };
             } else if definition.tunnel_type == "udp" {
                 tunnel.tunnel_type = pike_core::types::TunnelType::Udp {
@@ -170,8 +206,15 @@ pub async fn run(mut config: Config, name: &str, max_reconnects: Option<u32>) ->
                     idle_timeout_secs: settings.idle_timeout_secs.unwrap_or(60),
                 };
             }
-            crate::run_port_command(config, tunnel, port, settings.remote_port, max_reconnects)
-                .await
+            crate::run_port_command(
+                config,
+                tunnel,
+                port,
+                settings.remote_port,
+                max_reconnects,
+                None,
+            )
+            .await
         }
         _ => bail!("unsupported saved tunnel type"),
     }

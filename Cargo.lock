@@ -2856,7 +2856,7 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "pike"
-version = "0.1.12"
+version = "0.1.14"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -2870,11 +2870,13 @@ dependencies = [
  "hyper",
  "hyper-util",
  "indicatif",
+ "instant-acme",
  "libc",
  "notify",
  "pike-core",
  "prost",
  "rand 0.8.5",
+ "rcgen",
  "reqwest",
  "rpassword",
  "rustls 0.23.43",
@@ -2896,11 +2898,12 @@ dependencies = [
  "uuid",
  "webpki-roots 1.0.6",
  "wiremock",
+ "x509-parser",
 ]
 
 [[package]]
 name = "pike-core"
-version = "0.1.12"
+version = "0.1.14"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -2923,7 +2926,7 @@ dependencies = [
 
 [[package]]
 name = "pike-server"
-version = "0.1.12"
+version = "0.1.14"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -3569,6 +3572,7 @@ dependencies = [
  "pin-project-lite",
  "quinn",
  "rustls 0.23.43",
+ "rustls-native-certs 0.8.4",
  "rustls-pki-types",
  "serde",
  "serde_json",
@@ -4653,6 +4657,7 @@ dependencies = [
  "futures-util",
  "log",
  "rustls 0.23.43",
+ "rustls-native-certs 0.8.4",
  "rustls-pki-types",
  "tokio",
  "tokio-rustls",

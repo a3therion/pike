@@ -22,7 +22,9 @@ use tokio::{
 };
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
-const MAX_CONNECTIONS: usize = 256;
+/// Shared by every TLS tunnel on this relay; one tunnel's connector holds up to 128.
+/// ponytail: one global budget, per-tunnel fairness if a few tunnels can fill it.
+const MAX_CONNECTIONS: usize = 4096;
 
 #[derive(Clone)]
 struct Route {
@@ -36,7 +38,8 @@ struct Route {
 type Routes = Arc<RwLock<HashMap<String, Route>>>;
 
 pub struct TlsEndpoints {
-    pub address: SocketAddr,
+    /// Port in published endpoint URLs; differs from the listener behind a frontend.
+    pub public_port: u16,
     routes: Routes,
     certificates: Arc<Certificates>,
     frontend: Option<Arc<Frontend>>,
@@ -181,6 +184,7 @@ impl TlsEndpoints {
         let routing = routes.clone();
         let managed = certificates.clone();
         let forwarding = frontend.clone();
+        let proxied = config.proxy_protocol;
         let task = tokio::spawn(async move {
             let budget = Arc::new(Semaphore::new(MAX_CONNECTIONS));
             let mut handshakes = JoinSet::new();
@@ -191,7 +195,18 @@ impl TlsEndpoints {
                     accepted = listener.accept() => {
                         let Ok((socket, source_addr)) = accepted else { break; };
                         let Ok(permit) = budget.clone().try_acquire_owned() else { continue; };
-                        handshakes.spawn(admit(routing.clone(), managed.clone(), forwarding.clone(), Box::new(socket), source_addr, permit, None));
+                        let (routes, certificates, frontend) = (routing.clone(), managed.clone(), forwarding.clone());
+                        handshakes.spawn(async move {
+                            let (mut socket, mut source_addr) = (socket, source_addr);
+                            if proxied {
+                                let header = pike_server::tls_material::read_proxy_v1(&mut socket);
+                                match timeout(HANDSHAKE_TIMEOUT, header).await {
+                                    Ok(Ok(visitor)) => source_addr = visitor,
+                                    _ => return,
+                                }
+                            }
+                            admit(routes, certificates, frontend, Box::new(socket), source_addr, permit, None).await;
+                        });
                     }
                 }
             }
@@ -200,7 +215,7 @@ impl TlsEndpoints {
         });
         tracing::info!(%address, "public TLS SNI listener ready");
         Ok(Arc::new(Self {
-            address,
+            public_port: config.public_port.unwrap_or_else(|| address.port()),
             routes,
             certificates,
             frontend,

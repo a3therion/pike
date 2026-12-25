@@ -129,21 +129,6 @@ impl ConnectionHandler {
     pub async fn connect(&mut self) -> Result<()> {
         self.state = ConnectionState::Connecting;
 
-        let relay_addr = tokio::net::lookup_host(&self.config.relay.addr)
-            .await
-            .map_err(|e| {
-                anyhow!(
-                    "failed to resolve relay address '{}': {e}",
-                    self.config.relay.addr
-                )
-            })?
-            .next()
-            .ok_or_else(|| {
-                anyhow!(
-                    "relay address '{}' resolved to no addresses",
-                    self.config.relay.addr
-                )
-            })?;
         let api_key = self
             .config
             .auth
@@ -154,18 +139,30 @@ impl ConnectionHandler {
 
         let quic_config =
             PikeQuicConfig::default().with_idle_timeout_ms(self.config.relay.quic_timeout_ms);
-        let mut client = PikeClient::new(
-            quic_config,
-            relay_addr,
-            relay_tls.server_name,
-            relay_tls.verify_peer,
-            ApiKey(api_key.clone()),
-            Vec::new(),
-        );
+        let relay = &self.config.relay.addr;
+        // Behind an HTTP proxy the relay name may not resolve locally, so a
+        // lookup failure falls back to WebSocket like any other QUIC failure.
+        let quic = async {
+            let relay_addr = tokio::net::lookup_host(relay)
+                .await
+                .map_err(|e| anyhow!("failed to resolve relay address '{relay}': {e}"))?
+                .next()
+                .ok_or_else(|| anyhow!("relay address '{relay}' resolved to no addresses"))?;
+            let mut client = PikeClient::new(
+                quic_config,
+                relay_addr,
+                relay_tls.server_name,
+                relay_tls.verify_peer,
+                ApiKey(api_key.clone()),
+                Vec::new(),
+            );
+            let connection = client.connect().await?;
+            Ok::<_, anyhow::Error>((Some(client), connection))
+        };
 
         self.state = ConnectionState::Handshaking;
         let timeout = Duration::from_millis(self.config.relay.connect_timeout_ms.max(1));
-        let connection = match tokio::time::timeout(timeout, client.connect()).await {
+        let (client, connection) = match tokio::time::timeout(timeout, quic).await {
             Ok(Ok(connection)) => connection,
             result if self.config.relay.ws_fallback => {
                 let reason = match result {
@@ -175,7 +172,7 @@ impl ConnectionHandler {
                 };
                 let url = websocket_url(&self.config)?;
                 tracing::info!(%reason, "QUIC unavailable; connecting over WebSocket");
-                crate::websocket::connect(&url, &api_key).await?
+                (None, crate::websocket::connect(&url, &api_key).await?)
             }
             Ok(Err(error)) => return Err(error),
             Err(_) => return Err(anyhow!("QUIC connection timed out")),
@@ -183,7 +180,7 @@ impl ConnectionHandler {
 
         self.state = ConnectionState::Authenticating;
         self.state = ConnectionState::Active;
-        self.client = Some(client);
+        self.client = client;
         self.connection = Some(connection);
 
         Ok(())

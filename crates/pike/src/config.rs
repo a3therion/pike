@@ -16,6 +16,23 @@ pub struct Config {
     pub tunnel: TunnelSection,
     pub inspector: InspectorConfig,
     pub advanced: AdvancedConfig,
+    #[serde(default)]
+    pub private: PrivateConfig,
+}
+
+/// `pike http --private` settings.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PrivateConfig {
+    /// ACME CA that issues the certificates; it must offer TLS-ALPN-01.
+    pub acme_directory: String,
+}
+
+impl Default for PrivateConfig {
+    fn default() -> Self {
+        Self {
+            acme_directory: "https://acme-v02.api.letsencrypt.org/directory".to_string(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -96,6 +113,7 @@ impl Default for Config {
                 zero_rtt: true,
                 heartbeat_interval: 15,
             },
+            private: PrivateConfig::default(),
         }
     }
 }

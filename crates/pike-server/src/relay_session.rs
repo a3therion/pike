@@ -501,7 +501,26 @@ impl Session {
                 "Hosted endpoint registration requires server_token"
             );
         }
-        let host = format!("{name}.{}", self.context.server_config.domain);
+        let server = &self.context.server_config;
+        let zone = match (&config.tunnel_type, &server.public_tls) {
+            (
+                TunnelType::Tls {
+                    mode: pike_core::types::TlsMode::Passthrough,
+                    ..
+                },
+                Some(tls),
+            ) => tls.passthrough_domain.as_ref(),
+            _ => None,
+        };
+        let host = format!("{name}.{}", zone.unwrap_or(&server.domain));
+        // A site at the zone's own name could set cookies for every tunnel in it.
+        if server
+            .public_tls
+            .as_ref()
+            .is_some_and(|tls| tls.passthrough_domain.as_ref() == Some(&host))
+        {
+            bail!("subdomain is reserved for private tunnels");
+        }
         if self.tunnels.values().any(|registered| registered == &host) {
             bail!("host already registered on this connection");
         }
@@ -755,7 +774,7 @@ impl Session {
                             .register(&host, &user.user_id, config.id, mode, visitor.clone())
                             .await?;
                         Ok(super::relay_streams::StreamEndpoint {
-                            port: endpoints.address.port(),
+                            port: endpoints.public_port,
                             task: dispatcher.spawn(accepted),
                             dispatcher,
                         })
